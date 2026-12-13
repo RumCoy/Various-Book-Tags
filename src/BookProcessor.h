@@ -2,5 +2,5 @@
 
 namespace VariousBookTags::BookProcessor
 {
-    void Apply();
+    bool Apply();
 }

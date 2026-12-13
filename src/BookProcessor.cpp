@@ -2,13 +2,13 @@
 
 #include "Config.h"
 #include "FormOrigin.h"
+#include "TagText.h"
 
 #include <SKSE/SKSE.h>
 #include <SKSE/Translation.h>
 
-#include <algorithm>
-#include <array>
 #include <cctype>
+#include <cstddef>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -17,83 +17,14 @@
 
 namespace
 {
-    bool EqualsIgnoreCase(std::string_view left, std::string_view right)
-    {
-        return left.size() == right.size() &&
-               std::ranges::equal(left, right, [](unsigned char a, unsigned char b) {
-                   return std::tolower(a) == std::tolower(b);
-               });
-    }
-
-    bool IsVanillaPlugin(std::string_view filename)
-    {
-        static constexpr std::array vanillaPlugins{
-            "Skyrim.esm"sv,
-            "Update.esm"sv,
-            "Dawnguard.esm"sv,
-            "HearthFires.esm"sv,
-            "Dragonborn.esm"sv,
-            "ccasvsse001-almsivi.esm"sv,
-            "ccBGSSSE001-Fish.esm"sv,
-            "ccbgssse003-zombies.esl"sv,
-            "ccbgssse005-goldbrand.esl"sv,
-            "ccbgssse020-graycowl.esl"sv,
-            "cctwbsse001-puzzledungeon.esm"sv,
-            "cceejsse001-hstead.esm"sv,
-            "ccbgssse035-petnhound.esl"sv,
-            "ccvsvsse002-pets.esl"sv,
-            "ccbgssse034-mntuni.esm"sv,
-            "ccbgssse036-petbwolf.esl"sv,
-            "ccffbsse001-imperialdragon.esl"sv,
-            "ccmtysse002-ve.esl"sv,
-            "cceejsse003-hollow.esm"sv,
-            "ccbgssse031-advcyrus.esm"sv,
-            "ccbgssse038-bowofshadows.esl"sv,
-            "ccbgssse040-advobgobs.esl"sv,
-            "ccbgssse059-ba_dragonplate.esl"sv,
-            "ccbgssse041-netchleather.esl"sv,
-            "ccbgssse063-ba_ebony.esl"sv,
-            "ccbgssse055-ba_orcishscaled.esl"sv,
-            "ccbgssse051-ba_daedricmail.esl"sv,
-            "ccbgssse067-daedinv.esm"sv,
-            "ccbgssse068-bloodfall.esl"sv,
-            "ccbgssse069-contest.esl"sv,
-            "ccVSVSSE003-NecroArts.esl"sv,
-            "ccvsvsse004-beafarmer.esl"sv,
-            "ccbgssse025-advdsgs.esm"sv,
-            "ccrmssse001-necrohouse.esl"sv,
-            "ccedhsse003-redguard.esl"sv,
-            "cceejsse004-hall.esl"sv,
-            "cceejsse005-cave.esm"sv,
-            "cckrtsse001_altar.esl"sv,
-            "ccafdsse001-dwesanctuary.esm"sv
-        };
-        return std::ranges::any_of(vanillaPlugins,
-            [filename](std::string_view plugin) { return EqualsIgnoreCase(filename, plugin); });
-    }
-
     std::string MakeFallbackTag(std::string_view filename)
     {
-        const auto separator = filename.find_last_of('.');
-        if (separator != std::string_view::npos) {
-            const auto extension = filename.substr(separator);
-            if (EqualsIgnoreCase(extension, ".esp") ||
-                EqualsIgnoreCase(extension, ".esm") ||
-                EqualsIgnoreCase(extension, ".esl")) {
-                filename = filename.substr(0, separator);
-            }
+        if (filename.empty()) {
+            return {};
         }
-        return std::string{ filename };
-    }
-
-    void AppendTag(std::string& title, std::string_view tag)
-    {
-        if (tag.empty()) {
-            return;
-        }
-        title.push_back('(');
-        title.append(tag);
-        title.push_back(')');
+        const auto extension = filename.find_last_of('.');
+        const auto basename = filename.substr(0, extension);
+        return basename.empty() ? std::string{} : std::string{ basename };
     }
 
     struct SkillTag
@@ -130,7 +61,7 @@ namespace
     SkillTag ResolveSkillTag(RE::TESObjectBOOK* book,
         const VariousBookTags::Config& config, const VariousBookTags::Rule& rule)
     {
-        if (!config.SkillTagsEnabled() || !rule.skillTags) {
+        if (!rule.skillTagsEnabled.value_or(config.SkillTagsEnabled())) {
             return {};
         }
 
@@ -151,9 +82,53 @@ namespace
     {
         std::string baseName;
         std::string appliedName;
+        std::string appliedDecoration;
+        VariousTagText::Position appliedPosition{ VariousTagText::Position::kEnd };
     };
 
     std::unordered_map<RE::TESObjectBOOK*, NameState> nameStates;
+
+    std::string StripOwnedDecoration(
+        std::string current,
+        std::string_view decoration,
+        VariousTagText::Position position)
+    {
+        if (decoration.empty()) {
+            return current;
+        }
+        if (position == VariousTagText::Position::kStart) {
+            if (current.starts_with(decoration)) {
+                current.erase(0, decoration.size());
+            }
+        } else if (current.ends_with(decoration)) {
+            current.resize(current.size() - decoration.size());
+        }
+        return current;
+    }
+
+    std::string MakeDecoration(
+        std::string_view text,
+        std::string_view renderedTags,
+        VariousTagText::Position position)
+    {
+        if (renderedTags.empty()) {
+            return {};
+        }
+        std::string decoration;
+        decoration.reserve(renderedTags.size() + 1);
+        if (position == VariousTagText::Position::kStart) {
+            decoration.append(renderedTags);
+            if (!text.empty() && !std::isspace(static_cast<unsigned char>(text.front()))) {
+                decoration.push_back(' ');
+            }
+        } else {
+            if (!text.empty() && !std::isspace(static_cast<unsigned char>(text.back()))) {
+                decoration.push_back(' ');
+            }
+            decoration.append(renderedTags);
+        }
+        return decoration;
+    }
 
     std::size_t RestoreBaseNames(RE::TESDataHandler* dataHandler)
     {
@@ -163,57 +138,71 @@ namespace
                 continue;
             }
 
-            const char* currentName = book->GetFullName();
-            if (!currentName) {
+            const char* currentNameRaw = book->GetFullName();
+            if (!currentNameRaw) {
                 continue;
             }
 
+            std::string currentName{ currentNameRaw };
             auto [entry, inserted] = nameStates.try_emplace(
-                book, NameState{ currentName, currentName });
+                book, NameState{ currentName, currentName, {}, VariousTagText::Position::kEnd });
             auto& state = entry->second;
             if (!inserted && currentName != state.appliedName) {
-                state.baseName = currentName;
+                state.baseName = StripOwnedDecoration(
+                    std::move(currentName), state.appliedDecoration, state.appliedPosition);
             }
-            if (currentName != state.baseName) {
+
+            const char* currentAfterState = book->GetFullName();
+            if (!currentAfterState || state.baseName != currentAfterState) {
                 book->fullName = state.baseName;
                 ++restored;
             }
             state.appliedName = state.baseName;
+            state.appliedDecoration.clear();
         }
         return restored;
     }
 
-    void RememberAppliedName(RE::TESObjectBOOK* book, std::string_view name)
+    void RememberAppliedName(
+        RE::TESObjectBOOK* book,
+        std::string_view name,
+        std::string_view decoration,
+        VariousTagText::Position position)
     {
         if (const auto found = nameStates.find(book); found != nameStates.end()) {
             found->second.appliedName = name;
+            found->second.appliedDecoration = decoration;
+            found->second.appliedPosition = position;
         }
     }
 }
 
 namespace VariousBookTags::BookProcessor
 {
-    void Apply()
+    bool Apply()
     {
         auto& config = Config::GetSingleton();
         auto* dataHandler = RE::TESDataHandler::GetSingleton();
         if (!dataHandler) {
-            SKSE::log::critical("Unable to access TESDataHandler");
-            return;
+            SKSE::log::critical("Book tagging skipped: TESDataHandler unavailable");
+            return false;
         }
 
         const std::size_t restored = RestoreBaseNames(dataHandler);
         if (!config.Enabled()) {
-            SKSE::log::info("Book tagging disabled: restored={}", restored);
-            return;
+            SKSE::log::debug("Books: disabled restored={}", restored);
+            return true;
         }
 
+        const auto tagWrapperStyle = config.TagWrapperStyle();
+        const auto tagPosition = config.TagPosition();
         std::size_t inspected = 0;
         std::size_t changed = 0;
         std::size_t skillTagged = 0;
         std::size_t spellTagged = 0;
-        std::size_t modNameTagged = 0;
+        std::size_t pluginTagged = 0;
         std::size_t fallbackTagged = 0;
+        std::size_t redundantSuppressed = 0;
 
         for (auto* book : dataHandler->GetFormArray<RE::TESObjectBOOK>()) {
             if (!book) {
@@ -227,51 +216,39 @@ namespace VariousBookTags::BookProcessor
             }
 
             const auto provenance = FormOrigin::Resolve(book);
-            if (!provenance) {
+            if (!provenance || provenance->origin.filename.empty()) {
                 continue;
             }
-            const bool vanilla = IsVanillaPlugin(provenance->origin.filename);
+
+            const auto& tagIdentity = provenance->origin;
+            const bool official = config.IsOfficialPlugin(tagIdentity.filename);
             Rule implicitRule;
-            const FormOrigin::Identity* tagIdentity = nullptr;
-            const Rule* rule = nullptr;
-            if (provenance->winner.file != provenance->origin.file) {
-                rule = config.FindRule(provenance->winner.filename);
-                if (rule) {
-                    tagIdentity = std::addressof(provenance->winner);
-                }
-            }
+            const Rule* rule = config.FindRule(tagIdentity.filename);
             if (!rule) {
-                rule = config.FindRule(provenance->origin.filename);
-                if (rule) {
-                    tagIdentity = std::addressof(provenance->origin);
-                }
-            }
-            if (!rule && vanilla) {
                 rule = std::addressof(implicitRule);
-                tagIdentity = std::addressof(provenance->origin);
             }
-            bool usingFallback = false;
-            if (!rule) {
-                if (!config.GlobalPluginNameFallbackEnabled()) {
-                    continue;
-                }
-                tagIdentity = std::addressof(provenance->winner);
-                implicitRule.tag = MakeFallbackTag(tagIdentity->filename);
-                rule = &implicitRule;
-                usingFallback = true;
-            }
-            if (!tagIdentity || !rule->Allows(tagIdentity->localFormID)) {
+
+            if (!rule->Allows(tagIdentity.localFormID, tagIdentity.localFormIDIsLight)) {
                 continue;
             }
 
             const auto skillTag = ResolveSkillTag(book, config, *rule);
-            std::string_view modNameTag;
-            if (config.ModNameTagsEnabled() && rule->modNameTags &&
-                !vanilla) {
-                modNameTag = rule->tag;
+
+            bool usingFallback = false;
+            std::string generatedPluginTag;
+            std::string_view pluginTag;
+            if (rule->tagEnabled.value_or(config.TagEnabled()) &&
+                (!official || config.OfficialContentTagsEnabled()) &&
+                (!rule->requiresPluginNameFallback || config.PluginNameFallbackEnabled())) {
+                pluginTag = rule->tag;
+                if (!official && pluginTag.empty() && config.PluginNameFallbackEnabled()) {
+                    generatedPluginTag = MakeFallbackTag(tagIdentity.filename);
+                    pluginTag = generatedPluginTag;
+                    usingFallback = !pluginTag.empty();
+                }
             }
 
-            if (skillTag.text.empty() && modNameTag.empty()) {
+            if (skillTag.text.empty() && pluginTag.empty()) {
                 continue;
             }
 
@@ -279,37 +256,71 @@ namespace VariousBookTags::BookProcessor
             if (original.starts_with('$')) {
                 std::string translated;
                 if (!SKSE::Translation::Translate(original, translated) || translated.empty()) {
-                    SKSE::log::debug("Deferred unresolved book localization token: {}", original);
+                    SKSE::log::debug("Localization unresolved: {}", original);
                     continue;
                 }
                 original = std::move(translated);
             }
-            std::string output{ original };
-            if (!std::isspace(static_cast<unsigned char>(output.back()))) {
-                output.push_back(' ');
+
+            const auto renderedSkillTag = skillTag.text.empty() ? std::string{} :
+                VariousTagText::RenderAllTags(
+                    skillTag.text,
+                    tagWrapperStyle);
+
+            const auto comparisonText = renderedSkillTag.empty() ? original :
+                VariousTagText::PlaceRenderedTags(original, renderedSkillTag, tagPosition);
+
+            const auto redundancyMode = config.ImmersiveMode() ?
+                VariousTagText::RedundancyMode::kAnyOccurrence :
+                VariousTagText::RedundancyMode::kStructured;
+            const auto renderedPluginTag = pluginTag.empty() ? std::string{} :
+                VariousTagText::RenderMissingTags(
+                    comparisonText,
+                    pluginTag,
+                    tagWrapperStyle,
+                    redundancyMode);
+
+            if (!pluginTag.empty() && renderedPluginTag.empty()) {
+                ++redundantSuppressed;
             }
-            AppendTag(output, skillTag.text);
-            AppendTag(output, modNameTag);
+            if (renderedSkillTag.empty() && renderedPluginTag.empty()) {
+                continue;
+            }
+
+            std::string renderedTags = renderedSkillTag;
+            renderedTags.append(renderedPluginTag);
+            const auto decoration = MakeDecoration(original, renderedTags, tagPosition);
+            std::string output;
+            if (tagPosition == VariousTagText::Position::kStart) {
+                output = decoration;
+                output.append(original);
+            } else {
+                output = original;
+                output.append(decoration);
+            }
+
             book->fullName = output;
-            RememberAppliedName(book, output);
+            RememberAppliedName(book, output, decoration, tagPosition);
             ++changed;
-            if (!skillTag.text.empty()) {
+            if (!renderedSkillTag.empty()) {
                 skillTag.spell ? ++spellTagged : ++skillTagged;
             }
-            if (!modNameTag.empty()) {
-                ++modNameTagged;
+            if (!renderedPluginTag.empty()) {
+                ++pluginTagged;
                 if (usingFallback) {
                     ++fallbackTagged;
                 }
             }
 
-            SKSE::log::debug("Tagged {}|{:X}: {} -> {}",
-                tagIdentity->filename, tagIdentity->localFormID, original, output);
+            SKSE::log::debug(
+                "tagged: plugin={} form={:X} input={} output={}",
+                tagIdentity.filename, tagIdentity.localFormID, original, output);
         }
 
-        SKSE::log::info(
-            "Book processing complete: inspected={}; restored={}; changed={}; skill={}; spell={}; modName={}; fallback={}",
+        SKSE::log::debug(
+            "Books: inspected={} restored={} changed={} skill={} spell={} plugin={} fallback={} redundant={}",
             inspected, restored, changed, skillTagged, spellTagged,
-            modNameTagged, fallbackTagged);
+            pluginTagged, fallbackTagged, redundantSuppressed);
+        return true;
     }
 }

@@ -20,9 +20,10 @@ namespace VariousBookTags::FormOrigin
             return std::nullopt;
         }
 
+        const bool localFormIDIsLight = highByte == 0xFE;
         const RE::TESFile* originFile = nullptr;
         std::uint32_t localFormID = 0;
-        if (highByte == 0xFE) {
+        if (localFormIDIsLight) {
             const auto lightIndex = static_cast<std::uint16_t>((formID >> 12) & 0x0FFFu);
             originFile = dataHandler->LookupLoadedLightModByIndex(lightIndex);
             localFormID = formID & 0x00000FFFu;
@@ -44,12 +45,14 @@ namespace VariousBookTags::FormOrigin
             .origin = Identity{
                 .file = originFile,
                 .filename = std::string{ originFile->GetFilename() },
-                .localFormID = localFormID
+                .localFormID = localFormID,
+                .localFormIDIsLight = localFormIDIsLight
             },
             .winner = Identity{
                 .file = winningFile,
                 .filename = std::string{ winningFile->GetFilename() },
-                .localFormID = localFormID
+                .localFormID = localFormID,
+                .localFormIDIsLight = localFormIDIsLight
             }
         };
     }

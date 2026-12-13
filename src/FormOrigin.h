@@ -13,6 +13,7 @@ namespace VariousBookTags::FormOrigin
         const RE::TESFile* file{};
         std::string filename;
         std::uint32_t localFormID{};
+        bool localFormIDIsLight{};
     };
 
     struct Provenance
